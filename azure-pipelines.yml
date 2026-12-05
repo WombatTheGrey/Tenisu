@@ -1,19 +1,100 @@
-# Starter pipeline
-# Start with a minimal pipeline that you can customize to build and deploy your code.
-# Add steps that build, run tests, deploy, and more:
-# https://aka.ms/yaml
+# Tenisu.WebApi's CI/CD pipeline
+# Stages
+# 1 - Build, Test & Publish : automatic on every push.
+# 2 - Deploy to Azure : needs approval.
 
 trigger:
-- main
+  branches:
+    include:
+     - '*'
+  paths:
+    exclude:
+      - docs
+      - README.md
 
 pool:
-  vmImage: ubuntu-latest
+  vmImage: 'windows-latest' # the target env is windows too. This will change when we dockerize the application. If you change this, change projectToPublish too !
 
-steps:
-- script: echo Hello, world!
-  displayName: 'Run a one-line script'
+variables:
+  DOTNET_NOLOGO: 'true'               # Hides the first messages of the dotnet framework on install
+  DOTNET_CLI_TELEMETRY_OPTOUT: 'true' # Opt out of the telemetry gathering on the vms
+  publishDirectoryName: 'WebApi'
 
-- script: |
-    echo Add other tasks to build, test, and deploy your project.
-    echo See https://aka.ms/yaml
-  displayName: 'Run a multi-line script'
+stages:
+#--------------------------
+# Build, Test & Publish
+#-------------------------
+  - stage: BuildStage
+    displayName: 'Build, Test & Publish'
+    variables:
+      solutionName: 'Tenisu.slnx'
+      versionSuffix: $(Build.BuildId)
+      projectToPublish:  'src\Tenisu.WebApi\Tenisu.WebApi.csproj' # Not compatible with Linuxs.
+      artifactsDirectory: 'artifacts'
+      testResultsDirectory: 'TestResults'
+    jobs:
+      - job: BuildJob
+        displayName: 'Analyze, Build, Test & Publish'
+        steps:
+          #Fetch the repo
+          - checkout: self
+
+          #Analyse the scripts
+          - task: PowerShell@2
+            displayName: 'Run script analysis'
+            inputs:
+              targetType: 'filePath'
+              filePath: 'scripts\scriptAnalyzer.ps1'
+              pwsh: true
+
+          #Install the SDK
+          - task: UseDotNet@2
+            displayName: 'Install .NET SDK from global.json'
+            inputs:
+              packageType: 'sdk'
+              useGlobalJson: true
+
+          #Build
+          - task: PowerShell@2
+            displayName: 'Dotnet Build'
+            inputs:
+              targetType: 'filePath'
+              filePath: 'scripts\build.ps1'
+              pwsh: true
+              arguments: '-SolutionName $(solutionName) -ArtifactsDirectory $(artifactsDirectory) -VersionSuffix $(versionSuffix)'
+
+          #Test (both integration and unit)
+          - task: PowerShell@2
+            displayName: 'Dotnet Test'
+            inputs:
+              targetType: 'filePath'
+              filePath: 'scripts\test.ps1'
+              pwsh: true
+              arguments: '-SolutionName $(solutionName) -ArtifactsDirectory $(artifactsDirectory) -TestResultsDirectory $(testResultsDirectory)'
+
+          #Publish test results
+          - task: PublishTestResults@2
+            displayName: 'Publish tests results'
+            condition: succeededOrFailed()
+            inputs:
+              testResultsFormat: 'VSTest'
+              testResultsFiles: '**/*.trx'
+              searchFolder: '$(Build.SourcesDirectory)/$(artifactsDirectory)/$(testResultsDirectory)'
+              testRunTitle: 'tests'
+
+          #Publish
+          - task: PowerShell@2
+            displayName: 'Dotnet Publish'
+            inputs:
+              targetType: 'filePath'
+              filePath: 'scripts\publish.ps1'
+              pwsh: true
+              arguments: '-ProjectToPublishPath $(projectToPublish) -ArtifactsDirectory $(artifactsDirectory) -PublishDirectoryName $(publishDirectoryName)'
+
+          #Publish artifacts
+          - task: PublishPipelineArtifact@1
+            displayName: 'Upload artifact: $(publishDirectoryName)'
+            inputs:
+              targetPath: '$(Build.SourcesDirectory)/$(artifactsDirectory)/$(publishDirectoryName)'
+              artifact:  '$(publishDirectoryName)'
+              publishLocation: 'Pipeline'
