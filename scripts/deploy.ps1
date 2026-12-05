@@ -1,7 +1,8 @@
 <#
-	.SYNOPSIS 
+	.SYNOPSIS
 	Zips and deploys the packages to Azure App Service
 #>
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'ResourceGroup', Justification = 'False positif')]
 [CmdletBinding()]
 param(
 	[Parameter(Mandatory)][String] $PublishPath,
@@ -9,29 +10,30 @@ param(
 	[Parameter(Mandatory)][String] $AppName
 )
 
-#Zips the content of the target Directory, not the directory itself. 
+#Zips the content of the target Directory, not the directory itself.
 #result will be "target.zip/*" instead of "target.zip/target/*"
-function Zip-Directory{
+function Compress-Directory{
 	param(
 		[Parameter(Mandatory)][String] $targetPath
 	)
-	
+
 	$absolutePath = ConvertTo-AbsolutePath $targetPath
 	if(!(Test-Path $absolutePath)){
-		throw "Could not find the directory to zip at $publishAbsolutePath"
+		throw "Could not find the directory to zip at $absolutePath"
 	}
-	
-	$publishDirectoryName = Split-Path $publishAbsolutePath -Leaf
-	$publishDirectoryParent = Split-Path $publishAbsolutePath -Parent
+
+	$publishDirectoryName = Split-Path $absolutePath -Leaf
+	$publishDirectoryParent = Split-Path $absolutePath -Parent
 	$zipPath = Join-Path $publishDirectoryParent "$publishDirectoryName.zip"
-	
+
 	if(Test-Path $zipPath){
+		Write-Host "Deleting zip at $zipPath" -ForegroundColor Yellow
 		Remove-Item $zipPath -Force
 	}
-	
-	Compress-Archive -Path (Join-Path $targetPath '*') -DestinationPath $zipPath 
-	
-	return $targetPath
+
+	Compress-Archive -Path (Join-Path $absolutePath '*') -DestinationPath $zipPath
+
+	return $zipPath
 }
 
 #Main Body :
@@ -39,8 +41,8 @@ $commonScriptPath = Join-Path $PsScriptRoot "common.ps1"
 Write-Host "Dot-sourcing $commonScriptPath"
 . $commonScriptPath
 
-$zipFile = Zip-Directory(publishPath)
-$zipSize = [math]::Round((Get-Item $zipPath).Length / 1MB, 4)
+$zipFile = Compress-Directory($PublishPath)
+$zipSize = [math]::Round((Get-Item $zipFile).Length / 1MB, 4)
 Write-Host "File zipped at $zipFile ($zipSize MB)"
 
 
@@ -50,12 +52,12 @@ Invoke-Native -Title 'Check Azure CLI login' -Command {
 }
 
 Invoke-Native -Title "Deploy zip to $AppName" -Command {
-	az webapp Deploy `
-		--resource-group $ResourceGroup
-		--name $AppName
-		--src-path $zipFile
-		--type zip
+	az webapp deploy `
+		--resource-group $ResourceGroup `
+		--name $AppName `
+		--src-path $zipFile `
+		'--type' zip
 }
 
 Write-Host ''
-Write-Host "Deployment sent to $AppName. Next: smoke-test.ps1." -ForegroundColor Green
+Write-Host "Deployment sent to $AppName" -ForegroundColor Green

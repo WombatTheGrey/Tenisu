@@ -8,16 +8,15 @@ $ErrorActionPreference = 'Stop'
 
 function Get-RepoRoot{
 	# Split-Path Parent is the same as Cd ..
-	# It goes one folder up
 	return Split-Path $PSScriptRoot -Parent
 }
 
 function ConvertTo-AbsolutePath{
 	param(
-		[Parameter(Mandatory)][String] $path
+		[Parameter(Mandatory)][String] $Path
 		)
 	$root = Get-RepoRoot
-	return [System.IO.Path]::GetFullPath($path, $root)	
+	return [System.IO.Path]::GetFullPath($Path, $root)
 }
 
 function Invoke-Native{
@@ -27,7 +26,7 @@ function Invoke-Native{
 	)
 
 	Write-Host ''
-	Write-Host "==> $Title" -ForegroundColor DarkGreen
+	Write-Host "==> $Title" -ForegroundColor Blue
 
 	# "| Out-Host" sends the program's output straight to the console, to avoid polluting this function's return value.
 	& $Command | Out-Host
