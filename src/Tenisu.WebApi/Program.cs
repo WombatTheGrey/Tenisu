@@ -26,7 +26,7 @@ namespace Tenisu.WebApi
                 Log.Information("Tenisu API v:{version} is starting : Building", AppVersion.Value);
                 builder.Configuration.ConfigureAzureKeyVault();
 
-                builder.ConfigureLogging();
+                builder.ConfigureLogging(builder.Environment.IsDevelopment());
 
                 builder.Services.AddInfrastructure(builder.Configuration);
                 builder.Services.AddApplication();
@@ -79,7 +79,7 @@ namespace Tenisu.WebApi
                     await TenisuDBInitializer.InitializeAsync(app.Services, app.Lifetime.ApplicationStopping);
                 }
 
-                Log.Information("Tenisu API v:{version is starting : Running", AppVersion.Value);
+                Log.Information("Tenisu API v:{version} is starting : Running", AppVersion.Value);
                 app.Run();
             }
             catch (Exception ex)

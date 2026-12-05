@@ -33,7 +33,7 @@ namespace Tenisu.WebApi
             });
         }
 
-        public static void ConfigureLogging(this WebApplicationBuilder builder)
+        public static void ConfigureLogging(this WebApplicationBuilder builder, bool consoleOnly)
         {
             Serilog.Debugging.SelfLog.Enable(msg =>
             {
@@ -41,7 +41,7 @@ namespace Tenisu.WebApi
             });
 
             var connectionString = builder.Configuration.GetConnectionString("ApplicationInsight");
-            if(connectionString == null)
+            if(string.IsNullOrEmpty(connectionString) && consoleOnly)
             {
                 Log.Warning("No ApplicationInsight connection string defined. Logging to console Only !");
                 return;
