@@ -5,7 +5,7 @@
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSReviewUnusedParameter', 'ResourceGroup', Justification = 'False positif')]
 [CmdletBinding()]
 param(
-	[Parameter(Mandatory)][String] $PublishPath,
+	[Parameter(Mandatory)][String] $PackagePath,
 	[Parameter(Mandatory)][String] $ResourceGroup,
 	[Parameter(Mandatory)][String] $AppName
 )
@@ -41,7 +41,7 @@ $commonScriptPath = Join-Path $PsScriptRoot "common.ps1"
 Write-Host "Dot-sourcing $commonScriptPath"
 . $commonScriptPath
 
-$zipFile = Compress-Directory($PublishPath)
+$zipFile = Compress-Directory($PackagePath)
 $zipSize = [math]::Round((Get-Item $zipFile).Length / 1MB, 4)
 Write-Host "File zipped at $zipFile ($zipSize MB)"
 
