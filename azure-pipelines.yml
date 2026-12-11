@@ -82,6 +82,14 @@ stages:
               searchFolder: '$(Build.SourcesDirectory)/$(artifactsDirectory)/$(testResultsDirectory)'
               testRunTitle: 'tests'
 
+          #Publish test Coverage
+          - task: PublishCodeCoverageResults@2
+            displayName: 'Publish code coverage results'
+            condition: succeededOrFailed()
+            inputs:
+              codeCoverageTool: 'Cobertura' #Coverlet's format
+              summaryFileLocation: '$(Build.SourcesDirectory)/$(artifactsDirectory)/$(testResultsDirectory)/**/coverage.cobertura.xml'
+
           #Publish
           - task: PowerShell@2
             displayName: 'Dotnet Publish'

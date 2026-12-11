@@ -35,7 +35,8 @@ Invoke-Native -Title 'Tests' -Command {
 		--configuration Release `
 		--artifacts-path $artifactsPath `
 		--logger trx `
-		--results-directory $testResultsPath
+		--results-directory $testResultsPath `
+		--collect "XPlat Code Coverage"
 }
 
 Write-Host ''
