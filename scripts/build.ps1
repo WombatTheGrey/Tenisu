@@ -26,7 +26,10 @@ if(Test-Path $artifactsPath){
 }
 
 Invoke-Native -Title 'Check version' -Command { dotnet --version }
-Invoke-Native -Title 'Restore Packages' -Command { dotnet restore $solutionPath }
+Invoke-Native -Title 'Restore Packages' -Command {
+	dotnet restore $solutionPath `
+		--artifacts-path $artifactsPath
+}
 
 Invoke-Native -Title "Build" -Command {
 	dotnet build $solutionPath `

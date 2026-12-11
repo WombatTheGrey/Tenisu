@@ -56,7 +56,8 @@ Invoke-Native -Title "Deploy zip to $AppName" -Command {
 		--resource-group $ResourceGroup `
 		--name $AppName `
 		--src-path $zipFile `
-		'--type' zip
+		'--type' zip `
+		--verbose
 }
 
 Write-Host ''

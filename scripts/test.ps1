@@ -6,7 +6,7 @@
 param(
 	[Parameter(Mandatory)][String] $SolutionName,
 	[String] $ArtifactsDirectory = 'artifacts',
-	[String] $TestResultsDirectory = 'TestResults'
+	[String] $TestResultsDirectory = 'testResults'
 )
 
 $commonScriptPath = Join-Path $PsScriptRoot "common.ps1"

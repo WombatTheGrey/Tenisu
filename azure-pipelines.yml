@@ -19,6 +19,7 @@ variables:
   DOTNET_NOLOGO: 'true'               # Hides the first messages of the dotnet framework on install
   DOTNET_CLI_TELEMETRY_OPTOUT: 'true' # Opt out of the telemetry gathering on the vms
   packageName: 'WebApi'
+  bundleName: 'efBundle'
 
 stages:
 #--------------------------
@@ -29,9 +30,11 @@ stages:
     variables:
       solutionName: 'Tenisu.slnx'
       versionSuffix: $(Build.BuildNumber)
-      projectToPublish:  'src/Tenisu.WebApi/Tenisu.WebApi.csproj'
+      webApiProject:  'src/Tenisu.WebApi/Tenisu.WebApi.csproj'
+      infraProject: 'src/Tenisu.Infrastructure/Tenisu.Infrastructure.csproj'
       artifactsDirectory: 'artifacts'
       testResultsDirectory: 'TestResults'
+
     jobs:
       - job: BuildJob
         displayName: 'Analyze, Build, Test & Publish'
@@ -53,6 +56,11 @@ stages:
             inputs:
               packageType: 'sdk'
               useGlobalJson: true
+
+          #Install Dotnet Tools
+          - pwsh: dotnet tool restore
+            displayName: 'Restore .NET tools'
+            workingDirectory: '$(Build.SourcesDirectory)'
 
           #Build
           - task: PowerShell@2
@@ -97,7 +105,7 @@ stages:
               targetType: 'filePath'
               filePath: 'scripts\publish.ps1'
               pwsh: true
-              arguments: '-ProjectToPublishPath $(projectToPublish) -ArtifactsDirectory $(artifactsDirectory) -PublishDirectoryName $(packageName)'
+              arguments: '-ProjectToPublishPath $(webApiProject) -ArtifactsDirectory $(artifactsDirectory) -PublishDirectoryName $(packageName)'
 
           #Upload package
           - task: PublishPipelineArtifact@1
@@ -105,6 +113,23 @@ stages:
             inputs:
               targetPath: '$(Build.SourcesDirectory)/$(artifactsDirectory)/$(packageName)'
               artifact:  '$(packageName)'
+              publishLocation: 'Pipeline'
+
+          #Create EF migration bundle
+          - task: PowerShell@2
+            displayName: 'Dotnet EF Migration Bundle'
+            inputs:
+              targetType: 'filepath'
+              filePath: 'scripts\bundle-migration.ps1'
+              pwsh: true
+              arguments: '-InfraProject $(infraProject) -StartupProject $(webApiProject) -ArtifactsDirectory $(artifactsDirectory) -BundleDirectoryName $(bundleName)'
+
+          #Upload Bundle
+          - task: PublishPipelineArtifact@1
+            displayName: 'Upload bundle: $(bundleName)'
+            inputs:
+              targetPath: '$(Build.SourcesDirectory)/$(artifactsDirectory)/$(bundleName)'
+              artifact:  '$(bundleName)'
               publishLocation: 'Pipeline'
 
 

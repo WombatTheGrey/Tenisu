@@ -16,9 +16,10 @@ if(-not $installedVersion){
 }
 Import-Module -Name PSScriptAnalyzer -RequiredVersion $moduleVersion
 
-$results = Invoke-ScriptAnalyzer -Path $PSScriptRoot | Out-Host
+$results = @(Invoke-ScriptAnalyzer -Path $PSScriptRoot)
+$results | Out-Host
 
-$issues = $results | Where-Object Severity -in ('Error', 'Warning')
-if($issues){
-	throw "PSScriptAnalyzer found $(@($results).Count)"
+$issues = @($results | Where-Object { $_.Severity -in 'Error', 'Warning' })
+if($issues.Count -gt 0){
+	throw "PSScriptAnalyzer found $($issues.Count) error(s) or warning(s)."
 }
