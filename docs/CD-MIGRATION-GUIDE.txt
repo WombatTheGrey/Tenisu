@@ -1,0 +1,978 @@
+================================================================================
+TENISU - SPLIT CI/CD, MIGRATIONS AND SEEDING
+Target state: the app never changes its own database. The pipeline does, with
+an approved deployment, on Windows agents.
+================================================================================
+
+Scope and assumptions
+---------------------
+  Agents:       windows-latest (Microsoft-hosted, Windows). The bundle is
+                efbundle.exe (win-x64). The scripts run in PowerShell 7 (pwsh).
+  Repo:         scripts/ and azure-pipelines.yml as in your current zip.
+                The wrapper refers to src/Tenisu.WebApi and
+                src/Tenisu.Infrastructure. Check that paths match your repo.
+  Pipelines:    CI  = azure-pipelines.yml      (analyze, build, test, publish,
+                                                bundle, upload artifacts)
+                CD  = azure-pipelines-cd.yml   (migrate, deploy, check health)
+  Seeding:      reference data (countries, players) is declared with HasData
+                and applied by the migration bundle. No seeder at runtime.
+  Cost:         Free, as before.
+
+How to read this guide: Part 0 is a checklist of what already exists and what
+you still have to do. Each later part is a step: GOAL, WHAT TO DO, VERIFY.
+Items marked [CHECK] depend on your Azure or Azure DevOps setup, which I
+cannot see from the files. Confirm them before you run the pipeline.
+
+================================================================================
+PART 0 - STATUS CHECKLIST
+================================================================================
+
+  Done in the repo (from your zip):
+    [x] scripts/build.ps1, test.ps1 (coverage), publish.ps1, deploy.ps1
+    [x] scripts/bundle-migration.ps1 creates efbundle.exe (win-x64, no-build)
+    [x] scripts/scriptAnalyzer.ps1 runs PSScriptAnalyzer first in the build
+    [x] Wrapper uploads "WebApi" and "efBundle" artifacts from the Build stage
+
+  To do in the repo:
+    [ ] Part 2  Split the wrapper into CI and CD files
+    [ ] Part 3  Remove runtime migration and seeding from the app (+ 3.7 guard)
+    [ ] Part 4  Add Seeding/ReferenceData.cs and call it from OnModelCreating
+    [ ] Part 5  Generate the migration that contains the seed data
+    [ ] Part 6  Write scripts/migrate.ps1
+    [ ] Part 7  Write the CD pipeline file
+
+  To do in Azure and Azure DevOps:
+    [ ] Part 8  Entra admin on the SQL server [CHECK]
+    [ ] Part 9  Run bootstrap-permissions.sql (app + pipeline identities) [CHECK]
+    [ ] Part 12 Test the fresh database flow (12.2) and the layers (12.1)
+    [ ] Part 10 Azure DevOps: CD pipeline, environment, approvals [CHECK]
+    [ ] Part 11 First runs and permissions
+
+  Values you will need (fill in once, keep them out of Git secrets):
+    resource group       TenisuRG                 (from your wrapper)
+    web app name         TenisuWebApp             (from your wrapper)
+    service connection   serviceConnection-TenisuRG (from your wrapper) [CHECK]
+    SQL server name      <sql-server-name>        [CHECK]
+    database name        <database-name>          [CHECK]
+    CI pipeline name     <exact name in Azure DevOps> [CHECK]
+    environment name     production (or 'Azure', see Part 10) [CHECK]
+
+================================================================================
+PART 1 - THE TARGET FLOW
+================================================================================
+
+  CI pipeline (every push and PR)
+    analyze -> build -> test -> publish -> bundle -> upload WebApi, efBundle
+
+  CD pipeline (starts when CI succeeds on main)
+    approval (environment) -> migrate (efbundle.exe) -> deploy (WebApi) -> health
+
+  Why two pipelines: the approval is pending in the CD run, not in the CI run.
+  A green CI run is a true result, and it can be shown as green in GitHub.
+
+  Why migrate before deploy: the new code may need the new schema. The old
+  code must still work on the new schema while the deploy happens, so every
+  migration must be backward compatible (expand, then contract).
+
+================================================================================
+PART 2 - SPLIT CI AND CD
+================================================================================
+
+GOAL
+----
+Two files: azure-pipelines.yml runs CI only, azure-pipelines-cd.yml runs
+deployment only. Azure DevOps sees two pipelines.
+
+WHAT TO DO
+----------
+
+  2.1 CI file. Open azure-pipelines.yml and delete the whole DeployStage block:
+      from "  - stage: DeployStage" to the end of the file.
+      Everything else stays, including the bundle step and the bundle upload.
+      Keep the trigger, the pr section and the variables at the top.
+
+  2.2 Give the file a clear name in Azure DevOps (not in YAML). In Azure
+      DevOps, the pipeline named after this file is the CI pipeline. Its exact
+      name is needed in Part 7. Rename it to Tenisu-CI if you want, and write
+      that name down.
+
+  2.3 Keep the CD file as a separate file (Part 7). It is not a copy of the CI
+      file: it has no build steps.
+
+VERIFY
+------
+  Push a branch. Only the CI pipeline runs. It ends after "Upload bundle".
+  The Deploy stage no longer exists in this run.
+
+================================================================================
+PART 3 - REMOVE RUNTIME MIGRATION AND SEEDING FROM THE APP
+================================================================================
+
+GOAL
+----
+The API starts without touching the database schema or data.
+
+WHAT TO DO
+----------
+
+  3.1 Program.cs. Delete the migration block:
+
+        if (app.Configuration.GetValue<bool>("EnableDatabaseMigration"))
+        {
+            await TenisuDBInitializer.InitializeAsync(app.Services, app.Lifetime.ApplicationStopping);
+        }
+
+      Also delete "using Tenisu.Infrastructure.Initialization;" if nothing
+      else in the file uses it.
+
+      If Main has no other await after this change, remove "async" and the
+      return type "async Task" becomes "void". Otherwise the compiler warns
+      "async method has no await".
+
+  3.2 DependencyInjection.cs. Delete the two seeding callbacks, keep the
+      SQL Server registration:
+
+        options.UseSeeding(...)          // delete
+        options.UseAsyncSeeding(...)     // delete
+
+      Also remove "using Tenisu.Infrastructure.Initialization;".
+
+  3.3 Delete these files:
+        Tenisu.Infrastructure/Initialization/TenisuDBInitializer.cs
+        Tenisu.Infrastructure/Initialization/TenisuSeeder.cs
+        Tenisu.Infrastructure/Initialization/TenisuJsonDeserializer.cs
+
+  3.4 InitialData.json: keep it until Part 4.6, then delete it and delete the
+      embedded resource line from Tenisu.Infrastructure.csproj:
+
+        <EmbeddedResource Include="Initialization\InitialData.json" />
+
+  3.5 Settings: remove EnableDatabaseMigration from appsettings*.json (and from
+      App Service settings if you added it there). The API no longer reads it.
+
+  3.6 Local development. Without startup migration, your database is changed
+      only by the bundle. To update your local database, run the bundle with
+      your own az login (Part 6 explains the firewall step), or run:
+
+        PS> dotnet ef database update --project src/Tenisu.Infrastructure `
+              --startup-project src/Tenisu.WebApi
+
+  3.7 Enforce it. Add a check to the build, so application code cannot call
+      a migration or seeding method again. Put it in build.ps1, before the
+      build step:
+
+        $forbidden = 'Database\.(Migrate|MigrateAsync|EnsureCreated|EnsureCreatedAsync)|UseSeeding|UseAsyncSeeding'
+        $srcPath = ConvertTo-AbsolutePath 'src'
+        $hits = @(Get-ChildItem -Path $srcPath -Recurse -Filter *.cs | Select-String -Pattern $forbidden)
+        if ($hits.Count -gt 0) {
+        	$hits | Format-Table Path, LineNumber, Line -AutoSize
+        	throw "Migration or seeding call found in the application code ($($hits.Count) match(es))."
+        }
+
+      It searches src/ only, so test projects are not checked. The pattern
+      matches the names used in this guide; a new API under another name
+      would need a new pattern.
+
+VERIFY
+------
+  PS> .\scripts\build.ps1 -SolutionName Tenisu.slnx
+  The build is green, with no references to the deleted files.
+  PS> .\scripts\test.ps1 -SolutionName Tenisu.slnx
+  See Part 4.5 for the integration tests that may depend on seeding.
+
+================================================================================
+PART 4 - SEED REFERENCE DATA WITH HasData
+================================================================================
+
+GOAL
+----
+The seed data is declared once, in one isolated class, and applied only by
+the migration bundle.
+
+DECISIONS (RECORDED)
+--------------------
+  - HasData, not hand-written InsertData. One definition, EF applies the
+    value converters, and the model snapshot tracks the rows.
+  - No seeding at runtime. The API never applies migrations or seed data.
+  - The seed definitions stay in the model. Removing them later makes EF
+    generate DeleteData, which deletes the rows.
+
+CONCEPTS
+--------
+  HasData describes rows. It writes nothing when the API runs. EF Core
+  writes them as InsertData calls in the next migration you generate.
+
+  Foreign keys: a player needs its country, so countries are inserted first.
+
+  Owned data: Player.Data is an owned type stored in the Players table
+  (Data_Rank, Data_Points...). It is seeded through the owned navigation.
+
+  Domain validation does not run on seed rows: HasData builds the rows
+  itself and bypasses your constructors. Part 4.4 covers the checks you
+  must make yourself.
+
+WHAT TO DO
+----------
+
+  4.1 Add the file ReferenceData.cs (delivered with the seeding code) to:
+
+        src/Tenisu.Infrastructure/Seeding/ReferenceData.cs
+
+      It declares 4 countries (SRB, USA, SUI, ESP) and 5 players (ids 52, 95,
+      65, 102, 17), each with its owned Data. Do not retype the values: copy
+      the file, so the seed matches the code you reviewed.
+
+  4.2 Call it from the DbContext, in TenisuDbContext.cs:
+
+    using Tenisu.Infrastructure.Seeding;
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.ApplyConfigurationsFromAssembly(typeof(TenisuDbContext).Assembly);
+        ReferenceData.Seed(modelBuilder);
+    }
+
+  4.3 Check the seed against InitialData.json, before generating anything:
+        - 5 player ids, each present once: 52, 95, 65, 102, 17
+        - ranks unique: 2, 52, 21, 10, 1
+        - each Last array has 5 entries of 0 or 1
+        - each (FirstName, LastName, Sex) unique, to satisfy the index
+        - countries: each CountryCode of a player exists in the Countries list
+      These were checked when the file was written. Re-check if the JSON
+      changes.
+
+  4.4 Domain checks that HasData skips. Optional, but worth a test:
+      construct each seed row with the domain constructors (Player, Data,
+      Country) in a unit test. A failure there means the seed would be
+      rejected by the domain, even though EF accepts it.
+
+  4.5 Integration tests (open item). Check Tenisu.Infrastructure.Tests:
+      - Does any test rely on seeded players or countries? If so, the test
+        must create its own data, or it fails once the seeder is gone.
+      - Does any test use SQLite or EnsureCreated? HasData applies to every
+        provider, so SQLite tests may now see the seed rows.
+
+  4.6 Remove the JSON file after Part 5 is complete and the migration is
+      checked. Then delete InitialData.json and this line from
+      Tenisu.Infrastructure.csproj:
+
+        <EmbeddedResource Include="Initialization\InitialData.json" />
+
+VERIFY
+------
+  PS> dotnet build src/Tenisu.Infrastructure
+  Builds with no errors. Nothing is generated yet; that is Part 5.
+
+================================================================================
+PART 5 - GENERATE THE MIGRATION
+================================================================================
+
+GOAL
+----
+A migration file that inserts the reference data, reviewed before it reaches
+any database.
+
+WHAT TO DO
+----------
+
+  5.1 Create the migration (from the repo root, PowerShell 7):
+
+    PS> dotnet ef migrations add SeedReferenceData `
+          --project src/Tenisu.Infrastructure `
+          --startup-project src/Tenisu.WebApi
+
+    The project paths must match your repo. The name SeedReferenceData is a
+    label; it appears in the file name.
+
+  5.2 Open the new file in src/Tenisu.Infrastructure/Migrations/. Check:
+      - Countries InsertData calls come before Players InsertData calls.
+      - Player inserts contain the explicit Id values.
+      - Owned data values are in Players_Data columns (Data_Rank and so on).
+      - The Last column value is JSON text, like [1,1,1,1,1], the same format
+        as the rows the old seeder wrote. Check one row of the existing table.
+      - No separate PlayerId column is added to Players: the owned Data type
+        shares the Players table, and its key is Players.Id. If EF adds a
+        column you did not expect, stop and check the model.
+      - The Down method has DeleteData calls, in the reverse order.
+
+  5.3 The EF Core model snapshot is updated automatically. Commit the new
+      migration file, the .Designer.cs file and the snapshot together.
+
+  Do not edit the generated Up method by hand unless you understand the
+  change. If a value is wrong, fix ReferenceData.cs and generate the migration
+  again, after removing the wrong one with:
+
+    PS> dotnet ef migrations remove `
+          --project src/Tenisu.Infrastructure `
+          --startup-project src/Tenisu.WebApi
+
+  (only while the migration is not applied to any database.)
+
+VERIFY
+------
+  PS> dotnet ef migrations list --project src/Tenisu.Infrastructure `
+        --startup-project src/Tenisu.WebApi
+  The SeedReferenceData migration is listed after InitialCreate.
+
+================================================================================
+PART 6 - WRITE scripts/migrate.ps1
+================================================================================
+
+GOAL
+----
+One script applies the bundle to Azure SQL. It opens the firewall for the
+agent, runs the bundle, and removes the firewall rule even when the migration
+fails. It uses your style: PascalCase parameters, common.ps1, Invoke-Native.
+
+CONCEPTS
+--------
+  Entra connection string: no password. It asks for a token from the current
+  identity. In the pipeline that identity is the AzureCLI@2 login.
+
+  Firewall: the agent's public IP changes every run, so the rule is created
+  for this run only, with a unique name, and deleted in finally.
+
+  $ruleCreated: the delete only runs if the create succeeded. Otherwise a
+  failed create would hide the real error behind a second error.
+
+WHAT TO DO
+----------
+
+  Create scripts/migrate.ps1:
+
+<#
+	.SYNOPSIS
+	Applies the EF Core migration bundle to Azure SQL, with a temporary firewall rule for the current machine
+#>
+[CmdletBinding()]
+param(
+	[Parameter(Mandatory)][String] $BundlePath,
+	[Parameter(Mandatory)][String] $ConnectionString,
+	[Parameter(Mandatory)][String] $ResourceGroup,
+	[Parameter(Mandatory)][String] $ServerName
+)
+
+$commonScriptPath = Join-Path $PsScriptRoot 'common.ps1'
+Write-Host "Dot-sourcing $commonScriptPath"
+. $commonScriptPath
+
+$bundle = ConvertTo-AbsolutePath $BundlePath
+if (!(Test-Path -LiteralPath $bundle -PathType Leaf)) {
+	throw "Could not find the bundle at $bundle"
+}
+
+# One rule per run, with a unique name, so a run never removes another run's rule
+$ruleName = "pipeline-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+$agentIp = (Invoke-RestMethod -Uri 'https://api.ipify.org').Trim()
+$ruleCreated = $false
+
+try {
+	Invoke-Native -Title "Allow $agentIp on $ServerName ($ruleName)" -Command {
+		az sql server firewall-rule create `
+			--resource-group $ResourceGroup `
+			--server $ServerName `
+			--name $ruleName `
+			--start-ip-address $agentIp `
+			--end-ip-address $agentIp `
+			--output none
+	}
+	$ruleCreated = $true
+
+	Invoke-Native -Title 'Apply migrations' -Command {
+		& $bundle --connection $ConnectionString
+	}
+}
+finally {
+	if ($ruleCreated) {
+		Invoke-Native -Title "Remove firewall rule $ruleName" -Command {
+			az sql server firewall-rule delete `
+				--resource-group $ResourceGroup `
+				--server $ServerName `
+				--name $ruleName `
+				--output none
+		}
+	}
+}
+
+Write-Host ''
+Write-Host 'Migrations applied.' -ForegroundColor Green
+
+  Line notes:
+  - Join-Path $PsScriptRoot 'common.ps1': the same loading pattern as the
+    other scripts.
+  - ConvertTo-AbsolutePath: from common.ps1, gives the full bundle path.
+  - Invoke-RestMethod: returns the public IP as text. Trim() removes the
+    line break.
+  - "& $bundle --connection ...": runs the bundle with the connection string.
+    Invoke-Native throws when the bundle returns a non-zero code.
+  - The try / finally: the delete runs after success or failure, but only if
+    the rule was created.
+
+VERIFY (from your PC, after az login)
+-------------------------------------
+  PS> az sql server firewall-rule list --resource-group TenisuRG `
+        --server <sql-server-name> --output table
+  Note the rules. Run migrate.ps1 with the bundle from a local build. The
+  pipeline rule should appear during the run and be gone afterwards.
+  Negative test: a wrong ServerName stops the script at the create step, and
+  the finally block does not try to delete a rule that was never created.
+
+================================================================================
+PART 7 - THE CD PIPELINE FILE
+================================================================================
+
+GOAL
+----
+azure-pipelines-cd.yml starts after a successful CI run on main, waits for the
+approval, then migrates, deploys and checks the app.
+
+WHAT TO DO
+----------
+
+  Create azure-pipelines-cd.yml at the repo root:
+
+# ==============================================================================
+# Tenisu - CD pipeline (Windows agents)
+# Starts when the CI pipeline succeeds on main. Never runs on its own.
+# Steps: approval (environment) -> migrate -> deploy -> health check
+# ==============================================================================
+
+# The CI pipeline is the source. Its name must match Azure DevOps exactly (Part 2.2).
+resources:
+  pipelines:
+    - pipeline: ci
+      source: 'Tenisu-CI'         # [CHECK] exact name of the CI pipeline
+      trigger:
+        branches:
+          include:
+            - main
+
+trigger: none                     # only the CI run starts this pipeline
+pr: none
+
+pool:
+  vmImage: 'windows-latest'
+
+variables:
+  DOTNET_NOLOGO: 'true'
+  DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+  azureServiceConnection: 'serviceConnection-TenisuRG'   # [CHECK]
+  resourceGroup: 'TenisuRG'
+  appName: 'TenisuWebApp'
+  packageName: 'WebApi'
+  bundleName: 'efBundle'
+  sqlServerName: '<sql-server-name>'                     # [CHECK]
+  sqlConnectionString: 'Server=tcp:<sql-server-name>.database.windows.net,1433;Database=<database-name>;Authentication=Active Directory Default;Encrypt=True;'   # [CHECK] no password
+
+stages:
+  - stage: DeployStage
+    displayName: 'Migrate and deploy'
+    jobs:
+      - deployment: DeployJob
+        displayName: 'Migrate and deploy to App Service'
+        environment: 'production'      # [CHECK] must exist with an approval (Part 10)
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                # The scripts come from the repo, so check it out
+                - checkout: self
+
+                # Artifacts from the CI run, not from this pipeline
+                - download: ci
+                  artifact: $(bundleName)
+                - download: ci
+                  artifact: $(packageName)
+
+                # 1. Migrations first: the new code may need the new schema
+                - task: AzureCLI@2
+                  displayName: 'Apply EF Core migrations'
+                  inputs:
+                    azureSubscription: '${{ variables.azureServiceConnection }}'
+                    scriptType: 'pscore'
+                    scriptLocation: 'scriptPath'
+                    scriptPath: 'scripts/migrate.ps1'
+                    arguments: >-
+                      -BundlePath $(Pipeline.Workspace)/ci/$(bundleName)/efbundle.exe
+                      -ConnectionString "$(sqlConnectionString)"
+                      -ResourceGroup $(resourceGroup)
+                      -ServerName $(sqlServerName)
+
+                # 2. Then the code
+                - task: AzureCLI@2
+                  displayName: 'Deploy application'
+                  inputs:
+                    azureSubscription: '${{ variables.azureServiceConnection }}'
+                    scriptType: 'pscore'
+                    scriptLocation: 'scriptPath'
+                    scriptPath: 'scripts/deploy.ps1'
+                    arguments: >-
+                      -PackagePath $(Pipeline.Workspace)/ci/$(packageName)
+                      -ResourceGroup $(resourceGroup)
+                      -AppName $(appName)
+
+# [OPTIONAL] A health check after deploy. Needs a scripts/smoke-test.ps1
+# that calls https://<app>.azurewebsites.net/health and retries.
+
+  Line notes:
+  - resources.pipelines: the CD run starts when the CI run named "Tenisu-CI"
+    succeeds on main.
+  - trigger: none and pr: none: the CD file never starts on its own.
+  - download: ci: the artifacts come from the CI run. They are found under
+    $(Pipeline.Workspace)/ci/<artifact name>.
+  - Artifact names: "efBundle" in the CI file and in this file must match in
+    case. Pipeline artifact names are case-sensitive: keep one spelling.
+  - The arguments are folded (>-), so each line is one parameter. The
+    connection string is in double quotes because it contains spaces and
+    semicolons.
+  - The connection string has no password. It is not a secret, so it is a
+    plain variable.
+
+  Known limitation: checkout: self gets the latest main, so the deploy
+  scripts can be newer than the tested commit. The app itself is safe,
+  because the package and the bundle come from the CI run. If that matters,
+  publish the scripts folder as an artifact in CI and download that instead.
+
+VERIFY
+------
+  Azure DevOps -> Pipelines -> New pipeline -> GitHub -> the repo ->
+  "Existing Azure Pipelines YAML file" -> /azure-pipelines-cd.yml.
+  Save it, and do not run it by hand yet (Part 11).
+
+================================================================================
+PART 8 - THE AZURE SQL SERVER: ENTRA ADMIN [CHECK]
+================================================================================
+
+GOAL
+----
+An Entra account is the administrator of the SQL server. It creates the
+database user for the service connection (Part 9).
+
+WHAT TO DO
+----------
+  Portal -> SQL server (<sql-server-name>) -> Settings -> Microsoft Entra ID
+  -> Set admin -> choose your own account -> Save.
+
+  Check that Entra-only or mixed authentication is allowed. The database user
+  in Part 9 needs Entra authentication.
+
+VERIFY
+------
+  The Microsoft Entra ID blade shows your account as the admin.
+
+================================================================================
+PART 9 - DATABASE PERMISSIONS (BOOTSTRAP) [CHECK]
+================================================================================
+
+GOAL
+----
+Two identities get exactly the rights they need:
+  - the App Service (the API): read and write data, no schema changes;
+  - the pipeline (service connection): schema changes and reference data,
+    no security rights.
+
+9.1 WHY THIS IS A MANUAL STEP
+-----------------------------
+  Creating a database user needs security rights on the database. The
+  pipeline identity cannot grant itself those rights, so the first grant
+  must be done by a person who is the Microsoft Entra admin of the server.
+  That happens once, and again after every time you recreate the database
+  (deleting a database deletes its users).
+
+  After the bootstrap, the pipeline runs migrations with its own identity,
+  and nothing else needs manual SQL.
+
+9.2 THE TWO IDENTITIES
+----------------------
+  App identity:       the name of the Web App (TenisuWebApp). It is the App
+                      Service managed identity. [CHECK] that the API connects
+                      with a managed identity, not with a SQL password.
+  Pipeline identity:  the display name of the service principal behind
+                      serviceConnection-TenisuRG. Find it in Azure DevOps:
+                      Project settings -> Service connections ->
+                      serviceConnection-TenisuRG -> Manage service principal.
+
+9.3 THE SCRIPT
+--------------
+  bootstrap-permissions.sql (delivered with this guide, and to be stored in
+  the repo at scripts/sql/bootstrap-permissions.sql).
+
+  It is idempotent: every statement checks whether the user or the role
+  membership already exists, so running it twice is safe.
+
+  The app gets db_datareader and db_datawriter only.
+  The pipeline gets db_ddladmin, db_datareader and db_datawriter.
+  Neither gets db_owner.
+
+  The earlier sql-permissions.sql file gave the app CREATE TABLE, ALTER and
+  REFERENCES. Do not use it. The app never changes the schema, so those
+  rights would only add risk.
+
+9.4 HOW TO RUN IT
+-----------------
+  1. Portal -> SQL server -> the database (not master) -> Query editor, and
+     sign in as the Entra admin (Part 8).
+     Alternative: Azure Data Studio, with Microsoft Entra authentication.
+  2. Replace <APP_IDENTITY> and <PIPELINE_IDENTITY> in the script.
+  3. Run it. Expect "Commands completed successfully", or no errors.
+  4. Run the check query at the bottom of the script. It must list both
+     identities with their roles.
+
+9.5 OPTIONS I CONSIDERED, AND WHY NOT
+-------------------------------------
+  - Grants inside a migration. The pipeline still cannot create users, so the
+    grant would still need an admin. It would also mix security into the
+    schema history. Not recommended.
+  - Making the pipeline identity the Entra admin of the server. It could then
+    run the bootstrap itself, but it could also do anything on the server.
+    Not recommended.
+  - A manual bootstrap, as above. One human action, after a database is
+    created. This is the chosen option.
+
+================================================================================
+PART 10 - AZURE DEVOPS: ENVIRONMENT, APPROVAL, PIPELINE [CHECK]
+================================================================================
+
+  10.1 Environment. The wrapper used environment 'Azure'. The CD file uses
+       'production'. Pick one, and use the same name in the YAML and in Azure
+       DevOps. Pipelines -> Environments -> New environment -> name -> Create.
+
+  10.2 Approval. Open the environment -> "..." -> Approvals and checks ->
+       Approvals -> yourself. This is the gate you asked for.
+
+  10.3 Branch control (optional but recommended). Environment -> Approvals and
+       checks -> Branch control -> Allowed branches: refs/heads/main.
+
+  10.4 Create the CD pipeline. Pipelines -> New pipeline -> GitHub -> the repo
+       -> Existing Azure Pipelines YAML file -> /azure-pipelines-cd.yml -> Save.
+       Rename it Tenisu-CD.
+
+  10.5 Check the CI pipeline name. Pipelines -> the CI pipeline. Its name must
+       be exactly the value of source: in the CD file (Part 7).
+
+================================================================================
+PART 11 - FIRST RUNS AND PERMISSIONS
+================================================================================
+
+  11.0 Before the first CD run: create the database (Part 12.2, steps 1 to 3
+       if you recreate it) and run bootstrap-permissions.sql (Part 9).
+
+  11.0a EXISTING DATABASE: APPLY THE SEED MIGRATION ONCE [CHECK]
+  --------------------------------------------------------------
+  Production already holds the countries and players from the old seeder. The
+  new seed migration would insert the same keys and fail with a duplicate-key
+  error. Do this once, by hand, and only after the checks:
+
+    a. Count the rows, and compare them with the JSON you copied (Part 4.4):
+
+        SELECT COUNT(*) FROM Countries;
+        SELECT COUNT(*) FROM Players;
+
+    b. Check a sample of rows against the JSON: names, countries, ranks and
+       the Data values. If they differ, reconcile the data first. Marking the
+       migration hides a difference; it does not fix one.
+
+    c. Copy the ProductVersion of an existing history row:
+
+        SELECT MigrationId, ProductVersion FROM __EFMigrationsHistory;
+
+    d. Record the seed migration as applied, with the name of the generated
+       file (without .cs) and the same ProductVersion:
+
+        INSERT INTO __EFMigrationsHistory (MigrationId, ProductVersion)
+        VALUES (N'<timestamp>_SeedReferenceData', N'<ProductVersion>');
+
+    e. Run the CD pipeline. It must report nothing to apply for this migration.
+
+  This is a manual database change, like the database recreation: it stays
+  outside the pipeline.
+
+  11.1 Push the three changes (CI file, CD file, app changes) to a branch. The
+       CI run starts. Read it: the bundle is created and uploaded as efBundle.
+       Merge to main. The CI run on main starts.
+
+  11.2 When the CI run succeeds, the CD run starts and waits for the
+       environment. Pipeline permissions: the first run asks you to permit
+       the CD pipeline to use the service connection and the CI pipeline's
+       artifacts. Click View -> Permit.
+
+  11.3 Approve the deployment. Watch the steps:
+       - Apply EF Core migrations: the bundle runs, the history table gets
+         the new migrations, the firewall rule is removed.
+       - Deploy application: zip deploy to TenisuWebApp.
+
+  11.4 Check the database:
+
+    SELECT MigrationId FROM __EFMigrationsHistory ORDER BY MigrationId;
+    SELECT COUNT(*) FROM Countries;
+    SELECT COUNT(*) FROM Players;
+
+  Compare the player and country counts with the JSON you copied.
+
+  11.5 Check the app: open https://<your-app>.azurewebsites.net/swagger (or the
+       Swagger URL you use) and the /health endpoint. The version shown must
+       be the commit you approved.
+
+================================================================================
+PART 12 - TESTING THE WHOLE THING
+================================================================================
+
+Test in layers. Each layer only runs once the previous one passes, so a
+failure always points at one thing.
+
+12.1 THE LAYERS
+---------------
+  Layer  What                                   Where            Pass means
+  -----  -------------------------------------  ---------------  -------------------------
+  L1     build, test, publish, bundle scripts  your PC          green, artifacts exist
+  L2     bundle against an empty database       your PC          tables and seed rows created
+  L3     CI pipeline on a branch               Azure DevOps     bundle and package uploaded
+  L4     bootstrap + CD on a fresh database    Azure            migrated, deployed, healthy
+  L5     app checks                            browser, curl    version, health, data
+  L6     negative tests                        both             failures are clean
+  L7     permission checks                     SQL editor       app is read/write only
+
+12.2 FRESH DATABASE PROCEDURE (THE FLOW YOU WANT)
+-------------------------------------------------
+  RULE: the pipeline never creates, deletes, resizes or pauses a database or
+  a server. Those steps are manual, and they are the only ones that can
+  change what you pay for. The pipeline only applies migrations, deploys the
+  package and checks the health endpoint. Its SQL firewall rule is temporary
+  and is removed at the end of the run.
+
+  Deleting the database loses its data. The seed data is in the migrations,
+  so nothing is lost that cannot be recreated. The Entra service principal
+  and the App Service are not affected.
+
+  Step 1. Record the current tier, so the new database matches it:
+
+    PS> az sql db show --resource-group TenisuRG --server <sql-server-name> `
+          --name <database-name> --query sku --output table
+
+  Step 2. Delete the database:
+
+    PS> az sql db delete --resource-group TenisuRG --server <sql-server-name> `
+          --name <database-name> --yes
+
+  Step 3. Create it again, with the tier from step 1. The value below is an
+  example for a serverless small database. Use the value you recorded:
+
+    PS> az sql db create --resource-group TenisuRG --server <sql-server-name> `
+          --name <database-name> --service-objective GP_S_Gen5_1
+
+  EF Core creates the tables, not the database. On Azure SQL the database
+  must exist before the migration runs.
+
+  Step 4. Run bootstrap-permissions.sql as the Entra admin (Part 9.4). The
+  users were deleted with the database, so this step is required every time.
+
+  Step 5. Run the CD pipeline and approve it (Part 11).
+
+  Step 6. Check the result (12.5 and L7 below).
+
+  Never delete tables by hand to reset a database. The history table would
+  disagree with the schema. Recreate the database (steps 1 to 3) or use
+  LocalDB (12.2b).
+
+  Make a habit of rerunning step 4 after each recreation. A pipeline that
+  fails with a login error after a recreation almost always means step 4
+  was skipped.
+
+12.2b TESTING THE SEED DATA WITHOUT TOUCHING AZURE
+-------------------------------------------------
+  Do NOT delete tables by hand. Deleting tables leaves the
+  __EFMigrationsHistory table out of step with the schema: EF would think the
+  migrations are applied when they are not. Test on a disposable database.
+
+  LocalDB is SQL Server's free local edition. It is installed with Visual
+  Studio. Dropping a LocalDB database costs nothing and does not touch Azure.
+
+  1. Check that LocalDB is available:
+
+    PS> sqllocaldb info
+
+     MSSQLLocalDB should appear. If not, install SQL Server Express LocalDB.
+
+  2. Run the bundle against an empty LocalDB database. Use a name that
+     cannot clash with your real database:
+
+    PS> .\artifacts\efBundle\efbundle.exe --connection "Server=(localdb)\MSSQLLocalDB;Database=TenisuSeedTest;Trusted_Connection=True;TrustServerCertificate=True"
+
+     [CHECK] Whether the bundle creates the database when it is missing.
+     Step 4 shows the result; if the database is not created, create it with
+     SSMS or sqlcmd first.
+
+  3. Run the same command a second time. It must apply nothing.
+
+  4. Check the counts against the JSON, and the history:
+
+    SELECT COUNT(*) FROM Countries;
+    SELECT COUNT(*) FROM Players;
+    SELECT MigrationId FROM __EFMigrationsHistory ORDER BY MigrationId;
+
+  5. To start again from nothing, drop the LocalDB database (DROP DATABASE
+     TenisuSeedTest, or sqllocaldb stop and delete) and repeat from step 2.
+
+  This proves the migrations and the seed data are correct on an empty
+  database. It does not prove the pipeline's permissions: Part 12.7 does that.
+
+12.3 LAYER 1 AND 2: ON YOUR PC
+------------------------------
+  L1: run the scripts in order (run-all if you have it, or build, test,
+      publish and bundle), and check that artifacts\WebApi and
+      artifacts\efBundle\efbundle.exe exist.
+
+  L2: run the bundle against the fresh database, with the same connection
+      string as the pipeline:
+
+    PS> .\artifacts\efBundle\efbundle.exe --connection "<sqlConnectionString>"
+
+      Before running it, add your own IP to the SQL firewall, or use
+      migrate.ps1 with your az login. You are the Entra admin, so this proves
+      the migrations and the seed data are correct. It does not prove that
+      the pipeline identity has the right permissions. Layer L7 does that.
+
+  Local limits: your PC uses your identity, the pipeline uses its own. A
+  local success is necessary, not sufficient.
+
+12.4 LAYER 3: CI ON A BRANCH
+----------------------------
+  Push a branch. Check that:
+  - the analysis, build, test and coverage steps are green;
+  - "Upload bundle" uploads efBundle;
+  - no CD run starts, because the CD file only reacts to CI runs on main.
+
+12.5 LAYER 4 AND 5: THE CD RUN AND THE APP
+------------------------------------------
+  Merge to main. The CI run on main succeeds, and the CD run starts.
+  Approve the deployment. Then check:
+
+  Database (SQL editor, as the Entra admin):
+
+    SELECT MigrationId FROM __EFMigrationsHistory ORDER BY MigrationId;
+    SELECT COUNT(*) AS Countries FROM Countries;
+    SELECT COUNT(*) AS Players FROM Players;
+
+  Compare the counts with the JSON you copied in Part 4.4. The history must
+  list InitialCreate and the seed migration.
+
+  App:
+    https://<your-app>.azurewebsites.net/health       -> Healthy
+    the Swagger page                                  -> the version you approved
+    the Log stream in the portal                      -> "Tenisu API v:... is starting"
+
+  Run the CD pipeline again on the same build. The migration step must report
+  nothing to apply, and the deploy must still succeed. That is the proof of
+  idempotence.
+
+12.6 LAYER 6: NEGATIVE TESTS
+----------------------------
+  Each test should fail in the expected place, and leave nothing behind.
+
+  Test                                    Expected
+  --------------------------------------  ---------------------------------------
+  Wrong ServerName in the CD variables    migrate.ps1 fails at the firewall
+                                          step; no pipeline-* rule is created
+  Pipeline identity without db_ddladmin  migration fails on CREATE TABLE; the
+  (skip Part 9 for the pipeline)          deploy is skipped; the app is unchanged
+  App identity removed from the database  the app returns errors at runtime;
+                                          the migration still succeeds
+  A broken migration on a branch          CI or migration fails; the deploy
+  (for example a bad column type)          never starts after the failed step
+  Cancel a CD run during the migration    the finally block removes the rule;
+                                          check the firewall list afterwards
+
+12.7 LAYER 7: PERMISSION CHECKS
+-------------------------------
+  Run these in the SQL editor, as the Entra admin. The first must fail, and
+  the second must succeed:
+
+    -- The app must NOT be able to change the schema. Expect: permission denied.
+    EXECUTE AS USER = N'<APP_IDENTITY>';
+    CREATE TABLE dbo.PermissionTest (Id int);
+    REVERT;
+
+    -- The app must be able to read. Expect: a number.
+    EXECUTE AS USER = N'<APP_IDENTITY>';
+    SELECT COUNT(*) FROM dbo.Players;
+    REVERT;
+
+  If EXECUTE AS is refused, check that you are signed in as the Entra admin.
+  I have not run these exact statements against your server.
+
+================================================================================
+PART 13 - TROUBLESHOOTING (WINDOWS AGENT)
+================================================================================
+
+  Symptom                                  Likely cause -> fix
+  ---------------------------------------  -----------------------------------
+  CD run never starts after CI succeeds    source: name does not match the CI
+                                           pipeline name, or the CI run was not
+                                           on main
+  "Could not find the bundle"              The artifact name differs in case
+                                           (efBundle vs efbundle), or the file
+                                           name is not efbundle.exe. Check the
+                                           artifact contents in the CI run
+  "Could not find file ... WebApi"         Artifact name or download path
+                                           differs. The path is
+                                           $(Pipeline.Workspace)/ci/WebApi
+  "Cannot find path ... scripts/migrate"   checkout: self is missing in the
+                                           deploy job
+  "Login failed" with the identity name    Part 9 not done, or the user has the
+                                           wrong name, or the roles are missing
+  "Client with IP address ... is not       Firewall rule not created, or the
+  allowed"                                 IP lookup returned another address.
+                                           Print $agentIp in the log
+  ipify call fails                         Outbound blocked. Use another IP
+                                           endpoint, or the run cannot reach it
+  Firewall rule left behind                The run was cancelled before the
+                                           finally block ran. Delete the
+                                           pipeline-* rules by hand
+  Connection string split into pieces      Quoting. Keep the double quotes
+                                           around "$(sqlConnectionString)" in
+                                           the arguments block
+  Migration succeeded, app returns 500     The new code needs something the
+                                           migration did not create, or the old
+                                           code is still running. Check the
+                                           app log in the portal
+  Environment "production" not found       The YAML name and the Azure DevOps
+                                           environment name differ (Part 10)
+  Deploy runs without approval             The environment was created
+                                           automatically. Add the approval
+  Warning "async method has no await"      Part 3.1: remove async from Main
+  Integration tests fail after removing    They relied on seeded data (Part 4.5)
+  the seeder
+  "Duplicate key" in SeedReferenceData      The existing database already has the
+                                           seed rows and the migration was not marked
+                                           as applied (Part 11.0a)
+  "FOREIGN KEY constraint" on Players      Countries not inserted, or a CountryCode
+                                           in the seed does not exist in Countries
+  Reads fail on Sex, Picture or Data_Last The stored format does not match the
+                                           converters. Compare with an existing row
+  Next migration contains DeleteData       HasData rows were removed or their keys
+                                           changed. Restore them, or accept the deletion
+  Guard (3.7) fails the build              Application code calls a migration or seed
+                                           method. Remove the call
+  "CREATE TABLE permission denied" in      The pipeline identity lacks db_ddladmin.
+  the migration                            Rerun bootstrap-permissions.sql (Part 9)
+  "Cannot open database" / "does not exist"  The database was deleted and not recreated
+                                           (Part 12.2, step 3)
+  Login errors after recreating the DB     Users were deleted with the database.
+                                           Rerun bootstrap-permissions.sql (Part 9)
+  App returns errors at runtime, migration The app user is missing or lacks the
+  succeeded                                read/write roles (Part 9, Part 12.7)
+
+================================================================================
+PART 14 - AFTER THIS ITERATION
+================================================================================
+
+  - Add a health check on the database, so the smoke test also proves the
+    database is reachable after a migration.
+  - Publish the scripts folder as an artifact, so the deploy uses the same
+    scripts that were tested.
+  - Add a smoke test script. None exists in the repo yet.
+  - Revisit the environment approval once the pipeline is stable.
+
+================================================================================
+Migration and CD guide 1.2 | Windows agents, Azure App Service, Azure SQL
+================================================================================
