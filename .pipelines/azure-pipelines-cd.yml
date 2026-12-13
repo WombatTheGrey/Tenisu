@@ -1,0 +1,47 @@
+# Tenisu.WebApi's CD pipeline
+# Apply EF Migration & Deploy to Azure : needs approval.
+
+resources:
+  pipelines:
+    - pipeline: 'CI-Pipeline'        # Alias for reference in download steps
+      source: 'WebApi.CI'            # Real pipeline name in Azure DevOps
+      #trigger: true                 # uncomment to trigger after each build
+
+pool:
+  vmImage: 'windows-latest' # the target env is windows.
+
+variables:
+  - template: variables.yml
+
+stages:
+  - stage: DeployStage
+    displayName: 'Deploy to Azure App Service'
+    variables:
+      azureServiceConnection: 'serviceConnection-TenisuRG'
+      resourceGroup: 'TenisuRG'
+      appName: 'TenisuWebApp'
+    jobs:
+      - deployment: 'DeployJob'
+        displayName: 'Deploy to Azure App Service'
+        environment: 'Azure'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                #Fetch the repo, so we can fetch deploy.ps1
+                - checkout: self
+
+                #Download package from the Build stage
+                - download: CI-Pipeline
+                  displayName: 'Download package'
+                  artifact: $(packageName)
+
+                #Run the script from AzureCLI. The script will already be logged with the service connection
+                - task: AzureCLI@2
+                  displayName: 'Deploy application'
+                  inputs:
+                    azureSubscription: ${{ variables.azureServiceConnection }} #This is the name of the service connection, not the Azure subscription. It is resolved at compile time so $(var) does not work
+                    scriptType: 'pscore'
+                    scriptLocation: 'scriptPath'
+                    scriptPath: '$(scriptsDirectory)/deploy.ps1'
+                    arguments: '-PackagePath $(Pipeline.Workspace)/CI-Pipeline/$(packageName) -ResourceGroup $(resourceGroup) -AppName $(appName)'

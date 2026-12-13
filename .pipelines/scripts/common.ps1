@@ -8,7 +8,8 @@ $ErrorActionPreference = 'Stop'
 
 function Get-RepoRoot{
 	# Split-Path Parent is the same as Cd ..
-	return Split-Path $PSScriptRoot -Parent
+	# Two levels: .pipelines/scripts/ -> .pipelines/ -> repo root
+	return Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 }
 
 function ConvertTo-AbsolutePath{

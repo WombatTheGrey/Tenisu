@@ -1,7 +1,5 @@
-# Tenisu.WebApi's CI/CD pipeline
-# Stages
-# 1 - Build, Test & Publish : automatic on every push.
-# 2 - Deploy to Azure : needs approval.
+# Tenisu.WebApi's CI pipeline
+# Build, Test, Publish & Bundle EF Migration: automatic on every push.
 
 trigger:
   branches:
@@ -16,24 +14,18 @@ pool:
   vmImage: 'windows-latest' # the target env is windows.
 
 variables:
-  DOTNET_NOLOGO: 'true'               # Hides the first messages of the dotnet framework on install
-  DOTNET_CLI_TELEMETRY_OPTOUT: 'true' # Opt out of the telemetry gathering on the vms
-  packageName: 'WebApi'
-  bundleName: 'efBundle'
+  - template: variables.yml
 
 stages:
-#--------------------------
-# Build, Test & Publish
-#-------------------------
   - stage: BuildStage
-    displayName: 'Build, Test & Publish'
+    displayName: 'Build, Test, Publish & Bundle EF Migration'
     variables:
       solutionName: 'Tenisu.slnx'
       versionSuffix: $(Build.BuildNumber)
       webApiProject:  'src/Tenisu.WebApi/Tenisu.WebApi.csproj'
       infraProject: 'src/Tenisu.Infrastructure/Tenisu.Infrastructure.csproj'
       artifactsDirectory: 'artifacts'
-      testResultsDirectory: 'TestResults'
+      testResultsDirectory: 'testResults'
 
     jobs:
       - job: BuildJob
@@ -47,7 +39,7 @@ stages:
             displayName: 'Run script analysis'
             inputs:
               targetType: 'filePath'
-              filePath: 'scripts/scriptAnalyzer.ps1'
+              filePath: '$(scriptsDirectory)/scriptAnalyzer.ps1'
               pwsh: true
 
           #Install the SDK
@@ -67,7 +59,7 @@ stages:
             displayName: 'Dotnet Build'
             inputs:
               targetType: 'filePath'
-              filePath: 'scripts/build.ps1'
+              filePath: '$(scriptsDirectory)/build.ps1'
               pwsh: true
               arguments: '-SolutionName $(solutionName) -ArtifactsDirectory $(artifactsDirectory) -VersionSuffix $(versionSuffix)'
 
@@ -76,7 +68,7 @@ stages:
             displayName: 'Dotnet Test'
             inputs:
               targetType: 'filePath'
-              filePath: 'scripts/test.ps1'
+              filePath: '$(scriptsDirectory)/test.ps1'
               pwsh: true
               arguments: '-SolutionName $(solutionName) -ArtifactsDirectory $(artifactsDirectory) -TestResultsDirectory $(testResultsDirectory)'
 
@@ -103,7 +95,7 @@ stages:
             displayName: 'Dotnet Publish'
             inputs:
               targetType: 'filePath'
-              filePath: 'scripts\publish.ps1'
+              filePath: '$(scriptsDirectory)\publish.ps1'
               pwsh: true
               arguments: '-ProjectToPublishPath $(webApiProject) -ArtifactsDirectory $(artifactsDirectory) -PublishDirectoryName $(packageName)'
 
@@ -120,7 +112,7 @@ stages:
             displayName: 'Dotnet EF Migration Bundle'
             inputs:
               targetType: 'filepath'
-              filePath: 'scripts\bundle-migration.ps1'
+              filePath: '$(scriptsDirectory)\bundle-migration.ps1'
               pwsh: true
               arguments: '-InfraProject $(infraProject) -StartupProject $(webApiProject) -ArtifactsDirectory $(artifactsDirectory) -BundleDirectoryName $(bundleName)'
 
@@ -131,41 +123,3 @@ stages:
               targetPath: '$(Build.SourcesDirectory)/$(artifactsDirectory)/$(bundleName)'
               artifact:  '$(bundleName)'
               publishLocation: 'Pipeline'
-
-
-#--------------------------
-# Deploy application
-#-------------------------
-  - stage: DeployStage
-    displayName: 'Deploy to Azure App Service'
-    dependsOn: BuildStage
-    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
-    variables:
-      azureServiceConnection: 'serviceConnection-TenisuRG'
-      resourceGroup: 'TenisuRG'
-      appName: 'TenisuWebApp'
-    jobs:
-      - deployment: 'DeployJob'
-        displayName: 'Deploy to Azure App Service'
-        environment: 'Azure'
-        strategy:
-          runOnce:
-            deploy:
-              steps:
-                #Fetch the repo, so we can fetch deploy.ps1
-                - checkout: self
-
-                #Download package from the Build stage
-                - download: current
-                  displayName: 'Download package'
-                  artifact: $(packageName)
-
-                #Run the script from AzureCLI. The script will already be logged with the service connection
-                - task: AzureCLI@2
-                  displayName: 'Deploy application'
-                  inputs:
-                    azureSubscription: ${{ variables.azureServiceConnection }} #This is the name of the service connection, not the Azure subscription. It is resolved at compile time so $(var) does not work
-                    scriptType: 'pscore'
-                    scriptLocation: 'scriptPath'
-                    scriptPath: 'scripts/deploy.ps1'
-                    arguments: '-PackagePath $(Pipeline.Workspace)/$(packageName) -ResourceGroup $(resourceGroup) -AppName $(appName)'
