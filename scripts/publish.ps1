@@ -29,7 +29,6 @@ if(Test-Path $publishDirectory){
 Invoke-Native -Title "Publishing" -Command {
 	dotnet publish $projectPath `
 		--no-build `
-		--artifacts-path $artifactsPath `
 		--configuration Release `
 		--output $publishDirectory
 }

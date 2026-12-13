@@ -33,7 +33,6 @@ Invoke-Native -Title 'Tests' -Command {
 	dotnet test $solutionPath `
 		--no-build `
 		--configuration Release `
-		--artifacts-path $artifactsPath `
 		--logger trx `
 		--results-directory $testResultsPath `
 		--collect "XPlat Code Coverage"

@@ -31,7 +31,6 @@ Invoke-Native -Title 'Restore Packages' -Command { dotnet restore $solutionPath 
 Invoke-Native -Title "Build" -Command {
 	dotnet build $solutionPath `
 		--no-restore `
-		--artifacts-path $artifactsPath `
 		--configuration Release `
 		"-p:VersionSuffix=$VersionSuffix"
 }
