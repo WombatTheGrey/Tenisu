@@ -50,9 +50,13 @@ stages:
               useGlobalJson: true
 
           #Install Dotnet Tools
-          - pwsh: dotnet tool restore
+          - task: PowerShell@2
             displayName: 'Restore .NET tools'
-            workingDirectory: '$(Build.SourcesDirectory)'
+            inputs:
+              targetType: 'inline'
+              workingDirectory: '$(Build.SourcesDirectory)'
+              pwsh: true
+              script: 'dotnet tool restore'
 
           #Build
           - task: PowerShell@2

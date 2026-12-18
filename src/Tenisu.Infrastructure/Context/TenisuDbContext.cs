@@ -1,5 +1,6 @@
 ﻿using Microsoft.EntityFrameworkCore;
 using Tenisu.Domain.Entities;
+using Tenisu.Infrastructure.Configuration;
 
 namespace Tenisu.Infrastructure.Context
 {
@@ -13,6 +14,9 @@ namespace Tenisu.Infrastructure.Context
         }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
-            => modelBuilder.ApplyConfigurationsFromAssembly(typeof(TenisuDbContext).Assembly);
+        {
+            modelBuilder.ApplyConfigurationsFromAssembly(typeof(TenisuDbContext).Assembly);
+            SeedingData.Seed(modelBuilder);
+        }
     }
 }

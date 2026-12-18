@@ -2,10 +2,12 @@
 
 #nullable disable
 
+#pragma warning disable CA1814 // Prefer jagged arrays over multidimensional
+
 namespace Tenisu.Infrastructure.Migrations
 {
     /// <inheritdoc />
-    public partial class InitialCreate : Migration
+    public partial class InitialCreateAndSeed : Migration
     {
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
@@ -49,6 +51,29 @@ namespace Tenisu.Infrastructure.Migrations
                         principalTable: "Countries",
                         principalColumn: "Code",
                         onDelete: ReferentialAction.Cascade);
+                });
+
+            migrationBuilder.InsertData(
+                table: "Countries",
+                columns: new[] { "Code", "Picture" },
+                values: new object[,]
+                {
+                    { "ESP", "https://tenisu.latelier.co/resources/Espagne.png" },
+                    { "SRB", "https://tenisu.latelier.co/resources/Serbie.png" },
+                    { "SUI", "https://tenisu.latelier.co/resources/Suisse.png" },
+                    { "USA", "https://tenisu.latelier.co/resources/USA.png" }
+                });
+
+            migrationBuilder.InsertData(
+                table: "Players",
+                columns: new[] { "Id", "Data_Age", "Data_Height", "Data_Last", "Data_Points", "Data_Rank", "Data_Weight", "CountryCode", "FirstName", "LastName", "Picture", "Sex" },
+                values: new object[,]
+                {
+                    { 17, 33, 185, "[1,0,0,0,1]", 1982, 1, 85000, "ESP", "Rafael", "Nadal", "https://tenisu.latelier.co/resources/Nadal.png", "M" },
+                    { 52, 31, 188, "[1,1,1,1,1]", 2542, 2, 80000, "SRB", "Novak", "Djokovic", "https://tenisu.latelier.co/resources/Djokovic.png", "M" },
+                    { 65, 33, 183, "[1,1,1,0,1]", 1784, 21, 81000, "SUI", "Stan", "Wawrinka", "https://tenisu.latelier.co/resources/Wawrinka.png", "M" },
+                    { 95, 38, 185, "[0,1,0,0,1]", 1105, 52, 74000, "USA", "Venus", "Williams", "https://tenisu.latelier.co/resources/Venus.webp", "F" },
+                    { 102, 37, 175, "[0,1,1,1,0]", 3521, 10, 72000, "USA", "Serena", "Williams", "https://tenisu.latelier.co/resources/Serena.png", "F" }
                 });
 
             migrationBuilder.CreateIndex(

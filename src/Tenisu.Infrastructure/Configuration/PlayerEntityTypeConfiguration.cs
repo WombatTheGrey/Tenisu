@@ -39,6 +39,8 @@ namespace Tenisu.Infrastructure.Configuration
 
             builder.OwnsOne(p => p.Data, data =>
             {
+                data.WithOwner()
+                    .HasForeignKey("PlayerId");//Explicit the foreign Key name, otherwise EF will generate a shadow one
                 data.HasIndex(d => d.Rank)
                     .IsUnique();
                 data.Property(d => d.Rank)

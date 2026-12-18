@@ -3,14 +3,13 @@ using Serilog;
 using Tenisu.Application;
 using Tenisu.Infrastructure;
 using Tenisu.Infrastructure.Context;
-using Tenisu.Infrastructure.Initialization;
 using Tenisu.WebApi.Handlers;
 
 namespace Tenisu.WebApi
 {
     public class Program
     {
-        public static async Task Main(string[] args)
+        public static void Main(string[] args)
         {
             Log.Logger = new LoggerConfiguration()
                 .MinimumLevel.Information()
@@ -73,11 +72,6 @@ namespace Tenisu.WebApi
                 app.UseRateLimiter();
                 app.MapControllers();
                 app.MapHealthChecks("/health");
-
-                if (app.Configuration.GetValue<bool>("EnableDatabaseMigration"))
-                {
-                    await TenisuDBInitializer.InitializeAsync(app.Services, app.Lifetime.ApplicationStopping);
-                }
 
                 Log.Information("Tenisu API v:{version} is starting : Running", AppVersion.Value);
                 app.Run();
