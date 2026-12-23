@@ -14,8 +14,10 @@ namespace Tenisu.Infrastructure.Tests
         private static readonly Data Data = new Data(15, 1234, 85, 185, 85,new List<int> { 0, 1, 0, 1, 0 });
 
         [SetUp]
-        public void SetUp()
+        public async Task SetUp()
         {
+            await DbContext.Players.ExecuteDeleteAsync(CancellationToken);
+            await DbContext.Countries.ExecuteDeleteAsync(CancellationToken);
             _target = new TenisuRepository(DbContext);
         }
 

@@ -4,7 +4,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Tenisu.Domain.Interfaces;
 using Tenisu.Infrastructure.Context;
-using Tenisu.Infrastructure.Initialization;
 using Tenisu.Infrastructure.Repositories;
 
 namespace Tenisu.Infrastructure
@@ -22,16 +21,6 @@ namespace Tenisu.Infrastructure
                 {
                     sqlOptions.EnableRetryOnFailure();
                 });
-
-                options.UseSeeding((db, _) =>
-                {
-                    throw new NotSupportedException("Synchronous seeding is not supported. Use MigrateAsync/EnsureCreatedAsync.");
-                });
-
-                options.UseAsyncSeeding(async (db, _, cancellationToken) =>
-                {
-                    await TenisuSeeder.SeedAsync((TenisuDbContext)db, cancellationToken);
-                });
             });
 
             services.TryAddScoped<ITenisuRepository, TenisuRepository>();
@@ -39,6 +28,11 @@ namespace Tenisu.Infrastructure
             services.TryAddScoped<IUnitOfWork, UnitOfWork>();
 
             return services;
+        }
+
+        public static IHealthChecksBuilder AddInfrastructureCheck(this IHealthChecksBuilder builder)
+        {
+            return builder.AddDbContextCheck<TenisuDbContext>();
         }
     }
 }
